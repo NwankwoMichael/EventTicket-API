@@ -1,0 +1,102 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: eventticket-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-EventTicket_DB}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-EventTicket_DB}",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: eventticket-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  eventticket-migrate:
+    build:
+      context: .
+      target: migrator
+    container_name: eventticket-migrate
+    restart: "no"
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-EventTicket_DB}?schema=public
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  eventticket-api:
+    build:
+      context: .
+      target: runner
+    container_name: eventticket-api
+    restart: unless-stopped
+    ports:
+      - "5010:5010"
+    environment:
+      NODE_ENV: production
+      PORT: 5010
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-EventTicket_DB}?schema=public
+      REDIS_URL: redis://redis:6379
+      LOGLEVEL: info
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?JWT_ACCESS_SECRET is required}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-1d}
+      CORS_ORIGIN: ${CORS_ORIGIN:-*}
+      RESERVATION_EXPIRY_MINUTES: ${RESERVATION_EXPIRY_MINUTES:-5}
+      OPENAPI_VERSION: ${OPENAPI_VERSION:-1.0.0}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      eventticket-migrate:
+        condition: service_completed_successfully
+
+  eventticket-worker:
+    build:
+      context: .
+      target: runner
+    container_name: eventticket-worker
+    restart: unless-stopped
+    command: ["node", "dist/worker.js"]
+    environment:
+      NODE_ENV: production
+      PORT: 5010
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-EventTicket_DB}?schema=public
+      REDIS_URL: redis://redis:6379
+      LOGLEVEL: info
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?JWT_ACCESS_SECRET is required}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-1d}
+      CORS_ORIGIN: ${CORS_ORIGIN:-*}
+      RESERVATION_EXPIRY_MINUTES: ${RESERVATION_EXPIRY_MINUTES:-5}
+      OPENAPI_VERSION: ${OPENAPI_VERSION:-1.0.0}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      eventticket-migrate:
+        condition: service_completed_successfully
+
+volumes:
+  pgdata:
+  redisdata:
