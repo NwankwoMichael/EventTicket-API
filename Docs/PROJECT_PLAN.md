@@ -1,37 +1,4 @@
 <!--
-Context & Handoff Prompt: EventTicket API
-
-
-1. Completed Milestone: TalentHub API (18/18 Phases Shipped)
-
-I have completed and deployed TalentHub API (NwankwoMichael/TalentHub-API), a production-grade recruitment platform backend. Key engineering achievements we built and verified together:
-• Architecture: Domain-driven Modular Monolith (Routes -> DTOs (Zod) -> Controllers -> Services -> Repositories -> Prisma) with 30 REST endpoints across 7 modules (auth, company, job, profile, application, bookmark, notification).
-• Async & Caching: Redis cache-aside reads with automatic write invalidation, Redis-backed sliding rate limiters, and a decoupled BullMQ worker container (src/worker.ts) processing async events.
-• Tooling & Quality: Code-first OpenAPI 3.0 / Swagger UI (@asteasolutions/zod-to-openapi), Pino structured logging, Helmet/CORS/graceful shutdown hardening, and 22 passing Vitest + Supertest integration tests against isolated PostgreSQL/Redis instances.
-• DevOps & Cloud: Multi-stage Dockerfile, 4-container docker-compose.yml (api, worker, postgres, redis), green GitHub Actions CI/CD pipeline, and live deployment behind Nginx (with gzip compression) on AWS EC2.
-
-2. Local Hardware & Workflow Constraints (Critical — Always Keep in Mind)
-
-• Local Machine: HP EliteBook 745 G5 (AMD Ryzen 7 PRO 2700U / Radeon Vega 10 Graphics) on Windows 10 Pro, using Ubuntu on WSL 1 (wsl --set-default-version 1).
-• Strict Rule: Never enable Hyper-V / Virtual Machine Platform / WSL 2 / Docker Desktop locally, as Windows' hypervisor triggers a Code 43 GPU driver crash on this hardware.
-• Working Local Dev Setup: Run Node.js/TypeScript on Windows PowerShell and Redis via WSL 1 (wsl redis-server --daemonize yes). Run Docker builds and container tests via GitHub Actions CI, GitHub Codespaces, or AWS EC2.
-• Coding Style & Collaboration Preference:
-	• Build incrementally in structured, clearly scoped phases (starting with a master PROJECT_PLAN.md, then defining contracts/schemas before implementing).
-	• Use Prisma v7 (prisma7.config.ts + @prisma/adapter-pg), Zod v4, ESM imports (.js extensions), strict TypeScript, and clean modular separation.
-
-3. New Project: EventTicket API
-
-I am now starting EventTicket API—a high-concurrency event ticketing and seat reservation backend built to showcase distributed systems concepts, database transactions, pessimistic/optimistic locking, idempotency, inventory reservation, and asynchronous payment workflows.
-
-Tech Stack & Architecture (Consistent with TalentHub)
-
-• Stack: Node.js 22 (ESM), TypeScript (Strict), Express v5, PostgreSQL 16, Prisma v7 (@prisma/adapter-pg), Redis 7 (ioredis), BullMQ, Zod v4 + OpenAPI/Swagger, Vitest + Supertest, Docker + Docker Compose, GitHub Actions CI, Nginx, AWS EC2.
-• Layered Pattern: Routes -> DTOs (Zod) -> Controllers -> Services -> Repositories (Prisma) -> PostgreSQL, plus a dedicated BullMQ worker process.
-
-Core User Capabilities
-
-• Organizers (ORGANIZER): Register/login, create venues, define seat layouts (sections, rows, seat numbers), create and publish events, view real-time sales/occupancy analytics, and manage refund approvals.
-• Customers (CUSTOMER): Sign up/login, browse/search published events, view interactive seat maps (available, reserved, sold), reserve seats, complete ticket purchases, retrieve issued tickets, and request refunds.
 
 Core Domain Models
 
@@ -41,25 +8,6 @@ Core Domain Models
 • Event: id, title, description, startDate, ticketPrice, venueId, organizerId, status (DRAFT, PUBLISHED, CANCELLED, COMPLETED)
 • Reservation: id, userId, eventId, seatId, expiresAt, status (PENDING, CONFIRMED, EXPIRED, CANCELLED) — exists before purchase
 • Ticket: id, eventId, seatId, ownerId, reservationId, paymentIntentId, status (VALID, REFUNDED), issuedAt — exists only after verified payment
-
-Key Distributed Systems & Concurrency Challenges to Engineer
-
-1. Preventing Double-Booking Under Simultaneous Clicks (User A & User B click Seat A1 at the exact same millisecond):
-	• Use PostgreSQL ACID Transactions with row-level locking (SELECT ... FOR UPDATE / conditional atomic updates) combined with Redis distributed seat locks (SET key val NX PX 300000) to guarantee at most one active reservation per (eventId, seatId).
-	• Include automated concurrency stress tests in Vitest firing simultaneous Promise.all reservation requests for the same seat and asserting exactly one 201 Created and N 409 Conflict responses.
-2. 5-Minute Seat Reservation Window & Business-Critical BullMQ Delayed Jobs:
-	• Reserving Seat A1 locks it for 5 minutes (expiresAt = now + 5m) and schedules a BullMQ delayed job (delay: 300_000 ms).
-	• When the 5-minute timer fires, the BullMQ worker atomically checks if the reservation is still PENDING—if unpaid, it transitions the reservation to EXPIRED, deletes the Redis lock, and releases Seat A1 back to the available pool.
-3. Idempotency Keys (Idempotency-Key Header):
-	• Protect reservation and checkout/refund endpoints against network retries and duplicate submissions using Redis/DB-backed idempotency keys.
-4. Real Asynchronous Payment Workflow via Stripe Webhooks (Test Mode):
-	• Integrate Stripe Checkout / PaymentIntents (Test Mode) + Stripe Webhook (POST /webhooks/stripe) with raw-body signature verification (stripe.webhooks.constructEvent).
-	• Only upon verified payment_intent.succeeded webhook delivery does the system atomically mark the Reservation as CONFIRMED, mint the Ticket record in PostgreSQL, and cancel/ignore the pending BullMQ expiration job.
-	• Support Stripe refunds (stripe.refunds.create + charge.refunded webhook) to release seats or mark tickets REFUNDED.
-
-4. Immediate Next Step
-
-Let's start with Phase 1: Master Project Plan (PROJECT_PLAN.md), Repository Scaffold, and Prisma v7 Relational Schema (including unique constraints and indexes designed for race-condition safety).
 
  -->
 
@@ -417,9 +365,232 @@ EventTicket API
 
 ..................................................
 
-## Phase 1:
+## Phase 1: Foundation & Architecture
+
+This phase lays down every technical decision before business features begin. The goal is to create the production-ready skeleton of the application
+
+----------- Step 1: Final Technology Stack -----------
+Runtime:
+Node.js 22
+TypeScript
+
+API Framework:
+Express 5
+
+Validation:
+Zod
+
+Database:
+PostgreSQL
+Prisma
+
+Cache & Locks:
+Redis
+ioredis
+
+Queues
+BullMQ
+
+Documentation:
+OpenAPI 3
+Swagger UI
+
+Testing:
+Vitest
+Supertest
+
+Logging:
+Pino
+
+Infrastructure:
+Docker
+Docker Compose
+
+----------- Step 2: User Roles -----------
+
+enum UserRole ={
+"CUSTOMER" "ORGANIZER" "ADMIN"
+}
+
+----------- Step 3: Folder Structure -----------
+
+src/
+├── modules/
+│
+│ ├── auth/
+│ ├── users/
+│ ├── venues/
+│ ├── events/
+│ ├── seats/
+│ ├── reservations/
+│ ├── payments/
+│ ├── tickets/
+│ └── health/
+│
+├── shared/
+│ ├── config/
+│ ├── docs/
+│ ├── errors/
+│ ├── lib/
+│ ├── middleware/
+│ └── utils/
+│
+├── app.ts
+├── server.ts
+└── worker.ts
+
+----------- Step 4: Shared Infrastructure Components -----------
+
+Prisma Client
+Redis Client
+BullMQ Queue
+BullMQ Worker
+Logger
+
+----------- Step 5: Environment Variables -----------
+
+NODE_ENV=development
+PORT=5010
+DATABASE_URL="postgresql://postgres:DOTHRAKIAN@localhost:5432/EventTicket_DB?schema=public"
+
+REDIS_URL="redis://localhost:6379"
+
+JWT_ACCESS_SECRET=my_super_safe_secret
+
+CORS_ORIGIN=
+
+RESERVATION_EXPIRY_MINUTES=5
+
+OPENAPI_VERSION=
+
+----------- Step 6: Global Error Strategy -----------
+Create:
+AppError:
+
+export interface AppErrorOptions {
+code?: string | undefined;
+errors?: Record<string, unknown> | undefined;
+}
+
+export class AppError extends Error {
+public readonly statusCode: number;
+public readonly status: string;
+public readonly code?: string | undefined;
+public readonly errors?: Record<string, unknown> | undefined;
+
+constructor(statusCode: number, message: string, options?: AppErrorOptions) {
+super(message);
+this.statusCode = statusCode;
+this.status = statusCode < 500 ? "fail" : "error";
+
+    if (options?.code !== undefined) {
+      this.code = options?.code;
+    }
+
+    if (options?.errors !== undefined) this.errors = options?.errors;
+
+    Object.setPrototypeOf(this, new.target.prototype);
+
+    // Error.captureStackTrace(this, this.constructor)
+
+}
+}
+
+ValidationError
+AuthenticationError
+AuthorizationError
+NotFoundError
+ConflictError
+DatabaseError
+formatZodError
+JWTExpiredError
+JWTInvalidError
+
+----------- Step 7: Response Convention -----------
+
+Success:
+{
+"success": true,
+"data": {}
+}
+
+Failure:
+{
+"success": false,
+"message": "..."
+}
+
+----------- Step 8: Define BullMQ Responsibility -----------
+
+In this phase, I'll define:
+
+BullMQ is for:
+
+1. Reservaion Expiry
+2. Future Payment Timeout
+3. Future Notifications Jobs
+
+Not for caching. Not for locking. Not auth
+
+----------- Step 9: Define Redis Responsibility -----------
+
+Redis is responsible for:
+
+1. Seat Reservation Locks
+2. Rate Limiting
+3. Future Caching
+
+Not permanent storage.
+
+----------- Step 10: Define PostgreSQL Responsibility -----------
+
+PostgreSQL is responsible for:
+
+1. Users
+2. Events
+3. Venues
+4. Seats
+5. Reservations
+6. Tickets
+7. Payments
+
+Always the source of truth
+
+----------- Step 11: Docker Strategy -----------
+
+1. Containers:
+2. eventticket-api
+3. eventticket-worker
+4. postgres
+5. redis
+
+----------- Step 12: Health Monitoring -----------
+I'm going to expose:
+
+1. GET /eventticket/v1/system/health
+2. GET /eventticket/v1/system/health/db
+
+even before future development
+
+What Success Looks Like:
+At the end of Phase 1:
+
+No Auth
+No Events
+No Reservations
+No Payments
+
+But I should have:
+-- A production-grade backend foundation
+running locally through docker
 
 <!--
+
+Reset local dev schema, create a clean, tracked prisma/migrations/baseline:
+npx prisma migrate reset --force --config prisma7.config.ts
+npx prisma migrate dev --name init_foundation --config prisma7.config.ts
+npm run prisma:generate
+
 
 Future Releases
 
