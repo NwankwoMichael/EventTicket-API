@@ -9,6 +9,9 @@ on:
 jobs:
   build-and-verify:
     runs-on: ubuntu-latest
+    env:
+      POSTGRES_PASSWORD: ci_password
+      JWT_ACCESS_SECRET: ci_test_secret_at_least_16_chars
 
     services:
       postgres:
@@ -36,9 +39,9 @@ jobs:
           --health-retries=5
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -63,20 +66,13 @@ jobs:
           NODE_ENV: test
           DATABASE_URL: postgresql://postgres:ci_password@localhost:5432/EventTicket_DB?schema=public
           REDIS_URL: redis://localhost:6379
-          JWT_ACCESS_SECRET: ci_test_secret_at_least_16_chars
           JWT_EXPIRES_IN: 1d
         run: npm test
 
       - name: Validate Docker Compose Config
-        env:
-          POSTGRES_PASSWORD: ci_password
-          JWT_ACCESS_SECRET: ci_test_secret_at_least_16_chars
         run: docker compose config --quiet
 
       - name: Start Docker Compose Services
-        env:
-          POSTGRES_PASSWORD: ci_password
-          JWT_ACCESS_SECRET: ci_test_secret_at_least_16_chars
         run: |
           docker compose up --build -d --wait 
           docker compose ps -a
