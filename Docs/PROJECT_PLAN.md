@@ -584,6 +584,675 @@ But I should have:
 -- A production-grade backend foundation
 running locally through docker
 
+## Phase 2: Relational Schema, Authentication & User Management
+
+---- Part A: RELATIONAL SCHEMA & DATA INTEGRITY
+
+----------- Step 2.1: Finalize Domain Relationships -----------
+Revisiting Phase 0:
+I identified:
+
+User
+Organizer
+Venue
+Event
+Seat
+Reservation
+Ticket
+Payment
+
+I would refine the model slightly.
+
+User
+Venue
+VenueSection
+Seat
+Event
+EventSeat
+Reservation
+ReservationItem
+Payment
+Ticket
+
+Both EventSeat & ReservationItem would be important for future concurrency handling.
+
+Why EventSeat?
+Consider a physical venue: Seat A12 (That seat might be used for):
+Event 1: Music Concert
+Event 2: Technology Conference
+Event 3: Comedy Show
+
+Seat availability should not be stored globally against the physical seat.
+
+Instead, availability belongs to:
+Event + Seat
+
+This is where EventSeat becomes valuable.
+
+Your physical seat exists once, but its booking state exists independently for each event.
+
+----------- Step 2.2: Define User Model -----------
+
+I already started:
+
+model User {
+id String @id @default(uuid()) @db.Uuid
+email String @unique
+password String
+role UserRole @default(CUSTOMER)
+
+    createdAt DateTime @default(now())
+    updateAt DateTime @updateAt
+
+}
+
+I would extend design to consider status
+
+For example:
+enum UserStatus {
+ACTIVE SUSPENDED DEACTIVATED
+}
+
+Questions to document:
+
+1. Can suspended users log in?
+   I would say yes, but suspended users shouldn't be able to carry out any operation while logged in. The frontend UI should display a modak "Your account has been suspended" when user tries to click any operational button. Or for a simpler approach, suspended users cannot authenticate.
+
+2. Can organizers register themselves?
+   Yes, an organizer should be able to register themselves, through public public registration.
+
+3. Who can create ADMIN accounts?
+   Owner of the platform. I.e., ADMIN accounts cannot be created through public registration.
+
+4. Can users change their role?
+   Users cannot update their roles
+
+5. What happens to reservations when a customer account is suspended?
+   Any reservation made by a customer whose account later got suspended should be cancelled but remain recorded, and if payment has be successfully made, payment should be refunded and ticket cancelled. Already suspended accounts shouldn't be able to make reservations.
+
+----------- Step 2.3: Define Venue Relationships -----------
+
+Organizer -> Venue -> VenueSection -> Seat
+
+Relationships
+
+- One Organizer can manage multiple Venues.
+- One Venue has multiple Sections.
+- One Section has multiple Seats.
+- Each Seat belongs to one Section.
+- A venue can host multiple Events.
+
+Questions:
+
+1. Can two Organizers jointly manage a Venue?
+   Yes two organizers should be able to manage one venue as one venue can has multiple sections making it possible for two organizer covering separate sections to manage the same venue. But for now, one organizer owns a venue
+
+2. Can an orgainizer create an event at another organizer's venue?
+   No
+
+3. Can seats be deleted after tickets have been sold?
+   No, absolutely not!
+
+4. Can a venue's seating layout change after an event is published?
+   Yes, but historical ticket integrity must be preserved.
+
+----------- Step 2.4: Define Event Model -----------
+
+Proposed fields:
+id
+organizerId
+venueId
+title
+description
+slug
+startsAt
+endsAt
+status
+createdAt
+updatedAt
+
+Relationships
+
+Organizer -> Event -> EventSeat -> Seat
+
+Event lifecycle
+From Phase 0:
+DRAFT -> PUBLISHED -> OPEN_FOR_SALES -> SOLD_OUT -> COMPLETED
+
+Additional state:
+CANCELLED
+
+Important design decision
+SOLD_OUT should be treated as a derived availability condition, rather than necessarily storing it as an event lifecycle status.
+
+Why?
+An event can become sold out and subsequently regain availability if an unpaid reservation expires.
+
+Therefore:
+Event Status = OPEN_FOR_SALES
+
+While:
+Available Seats = 0
+can indicate that no seats are currently available.
+This prevents coupling the event's lifecycle to temporary inventory conditions.
+
+----------- Step 2.5: Define EventSeat -----------
+This is arguably the most importnt part of the database design.
+
+Conceptually:
+EventSeat {
+id
+eventId
+seateId
+price
+status
+}
+
+Possible statuses:
+
+enum EventSeatStatus {
+AVAILABLE
+RESERVED
+SOLD
+}
+
+I will also be storing the currency associated with prices
+
+Critical constraint:
+@@unique([eventId, seatId])
+
+This means that each physical seat can have only one inventory record for a particular event. However, this constraint prevents duplicate EventSeat inventory records. It does not, by itself, prevent two concurrent reservations against the same EventSeat.
+That will be solved separately using transactional state changes and database protections.
+
+----------- Step 2.6: Reservation & ReservationItem -----------
+
+Initially the plan was:
+One Reservation -> One Seat
+
+But what happens when someone wants to reserve three seats together?
+
+Example: A12 A13 A14
+
+Hence, I'm designing for multiple seats per reservation.
+
+Reservation
+id
+userId
+eventId
+status
+expiresAt
+createdAt
+updatedAt
+
+ReservationItem
+id
+reervationId
+eventSeatId
+priceSnapshot
+
+Relationship
+Customer -> Reservation -> ReservationItem -> EventSeat
+
+This structure supports reserving several seats as one logical operation
+
+Important Questions
+
+1. Must all requested seats be available?
+   Reservation should be atomic(either all are available or none is).
+
+2. Can a reservation partially succeed?
+   Either all requested sets are reserved or none are
+
+3. Do all seats expire together
+   Every item shares the reservation's expiration deadline
+
+4. Can a customer maintain multiple active reservations?
+   Expired reservations cannot be revived.
+
+5. Can an expired reservation be restored?
+   Customer must obtain a new reservation after expiration
+
+This will become central to the transaction design
+
+----------- Step 2.7: Define Reservation Status -----------
+
+enum ReservationStatus {
+PENDING CONFIRMED EXPIRED CANCELLED
+}
+
+Lifecycle
+
+PENDING -> CONFIRMED OR PENDING -> EXPIRED OR PENDING -> CANCELLED
+
+Important distinction:
+Expired reservation records will be preserved rather than deleting them.
+
+Instead of:
+Reservation expires -> DELETE
+
+Use:
+Reservation expires -> status = EXPIRED -> Release inventory
+
+Why?
+Because EventTicket needs to preserve the history of reservation attempts, especially when investigating payment disputes or concurrency problems.
+
+----------- Step 2.8: Define Payment Model -----------
+
+Fields:
+id
+reservationId
+userId
+amount
+currency
+status
+provider
+providerReference
+idempontencyKey
+createdAt
+updatedAt
+
+Payment statuses
+
+enum PaymentStatus {
+PENDING
+PROCESSING
+SUCCEEDED
+FAILED
+REFUNDED
+}
+
+Key design questions
+
+1. Can one reservation have multiple payment attempts?
+   Yes, but there can only be one successful payment
+
+2. What happens if payment succeeds after reservation expiration?
+
+3. How do I prevent duplicate payment processing
+   I will ensure that my Stripe webhook is idempotent i.e, once the webhook hits my endpoint, the first thing my system does is to extract the payload via payment.intent, then my database is queried for payment Id that matches this stripe payload. If a match is found, the whole process is short-circuited and the server acknowledges with a 200 OK response.
+
+4. How are refunds represented?
+
+5. What happens when a payment provider sends the same webhook repeatedly?
+   Just like the answer number 3... a unique idempotency key will be part of the strategy that ensures that no matter how many retries(as Stripe webhook have a try atleast once model) there can only be one successful purchase fulfilment.
+
+----------- Step 2.9: Define Ticket Model -----------
+Fields:
+id
+eventId
+eventSeatId
+reservationId
+paymentId
+ownerId
+ticketCode
+status
+issuedAt
+usedAt
+
+Possible statuses:
+
+enum {
+ACTIVE
+USED
+CANCELLED
+REFUNDED
+}
+
+Important database rule
+Multiple valid ticket entitlements for the same event seat must be prevented.
+This requires careful consideration of uniqueness constraints, especially when refunds and historical records are involved.
+
+For example, a simple:
+
+1. @@unique([eventSeatId])
+
+prevents multiple ticket records referencing one EventSeat.
+Which is appropriate when v1 permanently associates one issued ticket with a seat, even after refund.
+
+For Phase 2, I will document the chosen policy explicitly rather than assuming refunds automatically makes seats available again.
+
+---- Part B: AUTHENTICATION & USER MANAGEMENT
+
+After defining the relational contracts, next is the implementation of identity
+----------- Step 2.10: Separate Auth and Users Modules -----------
+I recommend having both modules from the beginning.
+
+## Auth Module
+
+Responsible for:
+Register
+Login
+JWT Generation
+Password Verification
+
+## User Module
+
+Responsible for:
+Get Current User
+Get User By ID (ADMIN)
+Update Account
+Change Password
+Deactivate Account
+Suspend User (ADMIN)
+
+Important rule:
+Neither module should duplicate database operations unnecessarily.
+For example, defined:
+
+1. findUserByEmailDB()
+2. findUserByIdDB()
+3. createUserDB()
+4. updateUserDB()
+
+inside the User repository, can be reused by Authentication Services.
+
+----------- Step 2.11: Registration DTOs -----------
+
+Create:
+RegisterSchema
+
+Example input:
+{
+"email": "customer@example.com",
+"password": "StrongPassword123!",
+"role": "CUSTOMER"
+}
+
+Allowed registration roles:
+CUSTOMER
+ORGANIZER
+
+Forbidden:
+ADMIN
+
+Validation questions
+
+- What password length should be accepted?
+  A minimum of 8, A better approach would be to use z.string();
+- Should emails be normalized?
+  Yes, to promote consistency. use z.email()
+- Can inactive users register again using same email?
+  No.
+- Can clients submit arbitary fields?
+  No i.e., why I will use z.enum() and reject unexpected fields
+
+I will engineer a password-hashing strategy before persisting credentials
+
+----------- Step 2.12: Password Hashing -----------
+I will stick to bycryptJs
+
+-- Password would be hashed during registration so user accounts are not vulnerable in the case of an attack on the database as this is an irreversable/ one-way action.
+
+-- Password would be verified during login i.e., password input (which will be hashed) would be compared with the already saved hashedPassword.
+
+-- Hashed password is never going to be returned.
+
+-- Password is never to be logged.
+
+-- Password hashes is never included in JWT payloads.
+
+----------- Step 2.13: JWT Contract -----------
+
+JWT claims:
+
+interface JwtUserPayload {
+userId: string;
+role: UserRole
+}
+
+Authenticated request user
+
+interface AuthenticatedUser {
+id: string;
+email: string;
+role: UserRole;
+status: UserStatus;
+}
+
+Middleware workflow
+
+Receive Bearer Token
+.
+.
+Verify Signature & Expiration
+.
+.
+Reade decoded.userId
+.
+.
+Query User
+.
+.
+Verify Account Status
+.
+.
+Attach User to req.currentUser
+
+Then controllers use:
+
+1. req.currentUser.id
+
+not:
+req.currentUser!.userId
+
+----------- Step 2.14: Authentication Middleware -----------
+I'll implement:
+protectRoute
+
+Responsibilities:
+
+1. Extract Bearer token.
+2. Reject missing tokens.
+3. Verify JWT.
+4. Reject expired tokens.
+5. Reject malformed tokens.
+6. Fetch the current user.
+7. Reject suspended or deactivated users.
+8. Attach the authenticated user to the request
+
+Expected statuses:
+
+1. Missing token -> 401
+2. Expired token -> 401
+3. Invalid token -> 401
+4. Inactive account -> 403
+
+I will be using consistent error responses from the existing error hierachy.
+
+----------- Step 2.15: Role-Based Middleware -----------
+I'll implement:
+restrictTo()
+
+Example:
+restrictTo("ORGANIZER", "ADMIN")
+
+Important distinction
+Authentication answers:
+Who is making this request?
+
+RBAC answers:
+Is ths user's role permitted to perform this operation?
+
+Ownership answers:
+Does this user have authority over this particulat resource?
+
+I distinguished authentication and authorization as separate controls and intend to enforce access permissions explicitly.
+
+Example
+An Orgainizer may be permitted to update events generally, but that doesn't mean they can update another Orgainizer's event. This will be enforced in Phase 3
+
+----------- Step 2.16: Auth Endpoints -----------
+
+POST /eventticket/v1/auth/register
+POST /eventticket/v1/auth/me
+
+Expected behavior
+Register:
+201 created
+
+Login:
+200 Ok
+
+Get Current User:
+200 OK
+
+Protected Using:
+protectedRoute
+
+----------- Step 2.17: User Management Endpoints -----------
+For Phase 2, I'd implement:
+
+GET /eventticket/v1/users/me
+PATCH /eventticket/v1/users/me
+PATCH /eventticket/v1/users/me/password
+
+And reserve these for ADMIN:
+GET /eventticket/v1/users
+GET /eventticket/v1/users/:id
+PATCH /eventticket/v1/users/:id/status
+
+For now, I will keep account deletion out of scope until I fully define how deleted users affect purchased tickets, payments, and reservation history. User deletion is not a trivial CRUD operation in a payment system.
+
+---- Part C: SECURITY DOCUMENTATION & TESTING
+
+----------- Step 2.18: Authentication Error Scenarios -----------
+Docs/
+Cases:
+
+SCENARIOS | EXPECTED HTTP STATUS
+................................
+Valid registration | 201
+Duplicate email | 409
+Invalid email | 400
+Weak Password | 400
+Invalid login credentials | 401
+Missing JWT | 401
+Expired JWT | 401
+Suspended account | 403
+Customer accesses Organizer route | 403
+Organizer accesses Admin route | 403
+User not found | 404
+
+These will become automated test cases.
+
+----------- Step 2.19: Automated Integration Tests -----------
+
+Create:
+tests/integration/auth.test.ts
+tests/integration/users.test.ts
+
+Registration
+✅ Customer registration
+✅ Organizer registration
+❌ Admin registration
+❌ Duplicate email
+❌ Invalid payload
+
+Login
+✅ Correct credentials
+❌ Wrong password
+❌ Unknown email
+❌ Suspended account
+
+JWT
+✅ Valid token
+❌ Missing token
+❌ Invalid token
+❌ Expired token
+
+RBAC
+✅ Organizer accesses authorized route
+❌ Customer accesses Organizer route
+❌ Organizer accesses Admin route
+
+Users
+✅ Retrieve own account
+✅ Update account
+✅ Change password
+❌ Access another user's protected information
+
+One additional requirement:
+Introducing an isolated test database. Tests should never depend on or modify production data.
+
+----------- Step 2.20: OpenAPI Documentation -----------
+
+Register reusable schemas:
+
+RegisterInput
+LoginInput
+AuthUserResponse
+AuthSuccessResponse
+UpdateUserInput
+UserResponse
+ErrorResponse
+
+Document:
+Authentication
+Users
+
+I'll also register the JWT Bearer security schema and apply it to protected endpoints.
+
+---- Part D: DATABASE DESIGN DECISIONS
+
+----------- Step 2.20: Automated Integration Tests -----------
+
+Before finishing Phase 2, there are several important choices to document.
+
+1. Database constraints
+   Examples:
+
+- email String @unique
+
+For event seats:
+
+- @@unique([eventId, seatId])
+
+For tickets, define the uniqueness policy for seat ownership
+
+For reservations, explicitly decide how active and historical reservations coexist.
+
+Prisma models support one-to-many relations through relation fields and foreign keys, which we'll use to connect these entities.
+
+2. Database indexes
+
+Consider indexes for future access patterns:
+
+1. Event by organizer
+2. Events by venue
+3. Event seats by event
+4. Reservation by user
+5. Reservation by expiration
+6. Payment by reservation
+7. Tickets by owner
+
+Document why each index exists.
+
+3. Deletion policies
+
+Answer:
+. What happens when an Organizer is deactivated?
+
+. Can a Venue with historucal events be deleted?
+
+. Can a purchased Ticket be deleted?
+
+. Can a Payment record be deleted?
+
+. What happens when a customer requests account deletion
+Instead of deleting the account, we can just set the isActive property of the User to false and restrict every previleges that comes with having an account on the platform. This way we are preserving data for future analytics...
+
+In general, It will be better to preserve financial and booking history through appropriate business policies rather than indiscriminately cascading deletions
+
+4. Migration Lifecycle
+   Create the initial full relational migration.
+
+Commit:
+
+1. prisma/schema.prisma
+2. prisma/migrations/
+
+Prisma documents migrate deploy for applying pending migrations in staging, testing, and production environments
+
 <!--
 
 Reset local dev schema, create a clean, tracked prisma/migrations/baseline:
