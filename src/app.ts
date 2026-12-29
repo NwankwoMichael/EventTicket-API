@@ -6,6 +6,7 @@ import { env } from "./shared/config/env.js";
 import { globalErrorHandler } from "./shared/middleware/globalErrorHandler.js";
 import { eventTicketDocsRouter } from "./shared/eventTicketRouters/eventTicketDocsRouter.js";
 import { catchAllErrorsController } from "./shared/errors/catchAllErrorsController.js";
+import { eventTicketAPIsRouter } from "./shared/eventTicketRouters/eventTicketAPIRouter.js";
 
 export function createApp() {
   const app = express();
@@ -40,6 +41,9 @@ export function createApp() {
 
   //   System Health Routes
   app.use("/eventticket/v1/system/health", eventTicketSystemRouter);
+
+  // API Router
+  app.use("/eventticket/v1", eventTicketAPIsRouter);
 
   // OpenAPI JSON & Swagger UI Routes
   app.use("/eventticket/v1", eventTicketDocsRouter);

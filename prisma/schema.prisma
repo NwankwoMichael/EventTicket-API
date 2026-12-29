@@ -19,7 +19,7 @@ enum UserRole {
 
 enum UserStatus {
     ACTIVE
-    SUSPEND
+    SUSPENDED
     DEACTIVATED
 }
 
