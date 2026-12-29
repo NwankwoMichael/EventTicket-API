@@ -1,18 +1,17 @@
 import { Router, type Request, type Response } from "express";
 import swaggerUi from "swagger-ui-express";
-import { generateOpenAPIDocument } from "../docs/openapi.js";
+import { openApiDocument } from "../docs/openapi.js";
 
 const eventTicketDocsRouter = Router();
 
-const openApiDoc = generateOpenAPIDocument();
 eventTicketDocsRouter.get("/openapi.json", (_req: Request, res: Response) => {
-  res.json(openApiDoc);
+  res.json(openApiDocument);
 });
 
 eventTicketDocsRouter.use(
   "/docs",
   swaggerUi.serve,
-  swaggerUi.setup(openApiDoc),
+  swaggerUi.setup(openApiDocument),
 );
 
 export { eventTicketDocsRouter };

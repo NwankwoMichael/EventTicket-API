@@ -1,8 +1,9 @@
 import type { Request, Response, NextFunction } from "express";
 import { z } from "zod";
 import { env } from "../config/env.js";
-import { AppError, formatZodError } from "../errors/index.js";
+import { AppError, ConflictError, formatZodError } from "../errors/index.js";
 import { logger } from "../lib/logger.js";
+import { Prisma } from "../../generated/prisma/client.js";
 
 export function globalErrorHandler(
   err: unknown,
@@ -16,6 +17,13 @@ export function globalErrorHandler(
     appError = err;
   } else if (err instanceof z.ZodError) {
     appError = formatZodError(err);
+  } else if (
+    err instanceof Prisma.PrismaClientKnownRequestError &&
+    err.code === "P2002"
+  ) {
+    appError = new ConflictError(
+      "A record with this unique value already exists",
+    );
   } else if (err instanceof Error) {
     logger.error(
       { err, path: req.path, method: req.method },

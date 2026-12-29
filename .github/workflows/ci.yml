@@ -61,11 +61,21 @@ jobs:
           DATABASE_URL: postgresql://postgres:ci_password@localhost:5432/EventTicket_DB?schema=public
         run: npx prisma migrate deploy --config prisma7.config.ts
 
+      - name: Provision Test Database & Deploy Migrations
+        env:
+          PGPASSWORD: ci_password
+          DATABASE_URL: postgresql://postgres:ci_password@localhost:5432/EventTicket_Test?schema=public
+        run: |
+          sudo apt-get update && sudo apt-get install -y postgresql-client
+          psql -h localhost -U postgres -d EventTicket_DB -c "CREATE DATABASE \"EventTicket_Test\";"
+          npx prisma migrate deploy --config prisma7.config.ts
+
       - name: Run Integration Test (Vitest)
         env:
           NODE_ENV: test
-          DATABASE_URL: postgresql://postgres:ci_password@localhost:5432/EventTicket_DB?schema=public
+          DATABASE_URL: postgresql://postgres:ci_password@localhost:5432/EventTicket_Test?schema=public
           REDIS_URL: redis://localhost:6379
+          JWT_ACCESS_SECRET: ci_test_secret_at_least_16_chars
           JWT_EXPIRES_IN: 1d
         run: npm test
 
