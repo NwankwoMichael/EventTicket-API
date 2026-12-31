@@ -1253,13 +1253,368 @@ Commit:
 
 Prisma documents migrate deploy for applying pending migrations in staging, testing, and production environments
 
+## Phase 3: Venue & Event Management
+
+----------- Step 1: Venue Management Module -----------
+
+Module: src/modules/venues/
+
+Features:
+Organizers should be able to:
+
+1. Create venues
+2. Update venue informations
+3. Retrieve their venues
+4. View venue details
+5. Configure venue capacity
+6. Manage venue sections
+7. Prevent unauthorized modifications
+
+Venue business rules:
+-- An organizer can own multiple venues
+-- Only the venue owner or an administrator can modify it
+-- Venue names do not need to be globally unique
+-- Venues with associated events cannot be deleted indiscriminately
+--Venue capacity must reflect its actual seating configuration
+
+Suggested endpoints
+
+## POST /eventticket/v1/venues
+
+## GET /eventticket/v1/venues
+
+## GET /eventticket/v1/venues/:id
+
+## GET /eventticket/v1/venues/me
+
+## PATCH /eventticket/v1/venues/:id
+
+## DELETE /eventticket/v1/venues/:id
+
+----------- Step 2: Venue Sections -----------
+
+Module: src/modules/venues
+
+A venue can contain different seating sections
+Example:
+Venue: Eke Convention Center
+
+Sections:
+VIP
+REGULAR
+PREMIUM
+
+Features:
+-- Create venue sections
+-- Update section information
+-- Retrieve sections belonging to a venue
+-- Prevent duplicate section names within the same venue
+-- Enforce venue ownership
+
+Suggested endpoints
+
+## POST /eventticket/v1/venues/:venueId/sections
+
+## GET /eventticket/v1/venues/:venueId/sections
+
+## PATCH /eventticket/v1/venues/:venueId/sections/:sectionId
+
+----------- Step 3: Physical Seat Configuration -----------
+
+Although event-specific seat availability belongs to Phase 4, physical seat creation belongs here because it is part of configuring a venue.
+
+Example:
+VIP
+├── Row A
+│ ├── Seat 1
+│ ├── Seat 2
+│ └── Seat 3
+└── Row B
+├── Seat 1
+└── Seat 2
+
+Business rules:
+
+1. Every seat belongs to a venue section
+2. Seat identifiers must be unique within their section
+3. Seat configuration must respect venue capacity
+4. Existing ticketing records must not be invalidated by layout changes
+5. Seat creation must be restricted to authorized organizers
+
+Suggested endpoints:
+
+## POST /eventticket/v1/venues/:venueId/sections/:sectionId/seats
+
+## GET /eventticket/v1/venues/:venueId/seats
+
+We can introduce bulk seat creation to avoid manually creating hundreds of seats.
+
+----------- Step 4: Event Management -----------
+
+Module: src/modules/events/
+
+Organizers should be able to:
+
+1. Create events
+2. Update event details
+3. Assign venues
+4. Publish events
+5. Cancel events
+6. View their events
+7. Browse public events
+
+Event lifecycle:
+
+DRAFT -> PUBLISHED -> OPEN_FOR_SALES -> COMPLETED
+
+with cancellation supported where business rules permit.
+Note: Phase 3 decision:
+SOLD_OUT should be derived from inventory availability rather than treated as a permanent lifecycle state.
+
+----------- Step 5: Event Ownership & Authorization -----------
+
+This is one of the most important parts of Phase 3.
+Imagine:
+Organizer A creates Event X
+Organizer B attempts to update Event X
+
+The request must fail/
+
+Authorization rules
+Action | Customer | Organizer | Admin
+Browse events | ✅ | ✅ | ✅
+Create event | ❌ | ✅ | ✅
+Update own event | ❌ | ✅ | ✅
+Update another organizer's event | ❌ | ❌ | ✅
+Publish own event | ❌ | ✅ | ✅
+Cancel own event | ❌ | ✅ | ✅
+
+Ownership will be enforced in the service layer, not siply relying on RBAC middleware
+
+----------- Step 6: Event Scheduling Rules -----------
+
+Before publishing, validate:
+-- Event start date is valid
+-- Event end date is after the start date
+-- Venue exists
+-- Venue configuration is complete
+-- Organizer has permission to use the venue
+-- Event does not violate scheduling restrictions
+
+Important design decision:
+For v1, I recommend preventing overlapping events at the same venue
+
+Example:
+Event A:
+10:00 AM - 2:00 PM
+
+Event B:
+1:00 PM - 4:00 PM
+
+Both use the same venue
+The system should reject the second booking.
+
+Concurrent event creation will eventually need to be considered not just sequential overlap checks
+
+----------- Step 7: Event Publication -----------
+
+Publishing an event should be a controlled operation
+
+Draft event: DRAFT
+
+An organizer can edit its details
+
+Publication requirements
+Before publication:
+-- Venue exists
+-- Venue belongs to an authorized organizer
+-- Event dates are valid
+-- Venue has configured seats
+-- Event has required information
+
+Suggested endpoints:
+
+## PATCH /eventticket/v1/events/:id/publish
+
+## PATCH /eventticket/v1/events/:id/cancel
+
+It'll be best to keep publication separate from ordinary event updates.
+
+----------- Step 8: Public Event Discovery -----------
+
+Customers need to discover available events.
+
+Features:
+-- Pagination
+-- Search by title
+-- Filter by location
+-- Filter by date
+-- Filter by status
+-- Sort by upcoming date
+
+Suggested endpoints
+
+## GET /eventticket/v1/events
+
+## GET /eventticket/v1/events/:id
+
+## GET /eventticket/v1/events/:slug/:slug
+
+For v1, I'd keep search database-backed
+
+Redis caching can be introduced later when there is stable access patterns worth optimizing
+
+----------- Step 9: Architecture -----------
+
+Maintaining the existing pattern:
+Routes
+↓
+Zod DTO Validation
+↓
+Controllers
+↓
+Services
+↓
+Repositories
+↓
+Prisma
+↓
+PostgreSQL
+
+Most likely structure:
+src/modules/
+├── venues/
+│ ├── controllers/
+│ ├── services/
+│ ├── repository/
+│ ├── dto/
+│ ├── routes/
+│ └── docs/
+│
+└── events/
+├── controllers/
+├── services/
+├── repository/
+├── dto/
+├── routes/
+└── docs/
+
+----------- Step 10: Integration Testing -----------
+
+Bearing the decipline established in phase 1.
+
+Venue tests:
+-- Organizer creates a venue
+-- Customer cannot create a venue
+-- Organizer cannot modify another organizer's venue
+-- Duplicate section names are rejected
+-- Venue sections can be retrieved
+-- Physical seats are created correctly
+-- Duplicate seats identifiers are rejected
+
+Event tests:
+-- Organizer creates an event
+-- Customer cannot create an event
+-- Organizer cannot update another organizer's event
+-- Event cannot be published without required configuration
+-- Event publication succeeds when requirements are met
+-- Invalid event dates are rejected
+-- Overlapping venue bookings are rejected
+-- Public event filtering works
+-- Event cancellation follows lifecycle rules
+
+Important
+Because Phase 3 introduces venue scheduling, concurrency tests for overlapping bookings will eventually be added. Thereby paving the way for Phase 6's more advanced reservation concurrency testing.
+
+----------- Step 11: OpenAPI Documentation -----------
+
+Register: Venue VenueSection Seat Event
+
+Document:
+-- Request schemas
+-- Response schemas
+-- Authentication requirements
+-- Organizer ownership rules
+-- Validation errors
+-- Conflict responses
+-- Pagination parameters
+
+The centralized OpenAPI registry will continue to be used
+
+----------- Step 12: Phase 3 Acceptance Criteria -----------
+
+For approval, Phase 3 is required to:
+✅ Venue CRUD implemented
+✅ Venue ownership enforced
+✅ Venue section implemented
+✅ Physical seat configuration implemented
+✅ Event CRUD implemented
+✅ Event publication implemented
+✅ Event cancellation implemented
+✅ Event scheduling validation implemented
+✅ Public event discovery implemented
+✅ OpenAPI documentation updated
+✅ Integration tests passing
+✅ GitHub Actions CI passing
+
+🏁 Git Milestone Strategy
+
+We'll use two development checkpoints.
+
+Checkpoint A: Venues & Seating Configuration
+
+Commit:
+
+git commit -m "feat(venues): implement venue management, sections and physical seating configuration"
+
+Push to:
+
+dev
+
+Do not merge yet.
+
+Checkpoint B: Events & Publication
+
+Commit:
+
+git commit -m "feat(events): implement event management, publication and scheduling validation"
+
+Push to:
+
+dev
+
+After integration tests and CI pass:
+
+Merge: dev → main
+
+Release: v0.4.0
+
+Release title:
+
+Venue & Event Management
+🚀 LinkedIn Opportunities
+
+I'll flag two potential posts during this phase.
+
+Opportunity 1: Venue Ownership
+
+Topic: Why RBAC Alone Isn't Enough for Multi-Organizer Platforms
+
+This would demonstrate the distinction between:
+
+Role authorization
+Resource ownership
+Business-level permissions
+
+Opportunity 2: Event Scheduling
+
+Topic: Preventing Overlapping Venue Bookings in a Multi-Organizer Event Platform
+
+This is especially valuable because it introduces concurrency and scheduling problems before the actual seat-reservation engine.
+
+I'd prioritize the second post once the scheduling rules are implemented and tested.
+
 <!--
-
-Reset local dev schema, create a clean, tracked prisma/migrations/baseline:
-npx prisma migrate reset --force --config prisma7.config.ts
-npx prisma migrate dev --name init_foundation --config prisma7.config.ts
-npm run prisma:generate
-
 
 Future Releases
 
